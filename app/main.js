@@ -7,7 +7,7 @@ import { TODAY } from './seed.js';
 import { fmt0, monthLabel } from './format.js';
 import { getState, resetDemo, setMonth } from './store.js';
 import { billsForMonth, monthTotals, monthsAvailable } from './stats.js';
-import { setEditing, txFilter } from './views/shared.js';
+import { setEditing, setEditingAccount, setEditingBill, setEditingCategory, setEditingGoal, txFilter } from './views/shared.js';
 import { dashboardView } from './views/dashboard.js';
 
 const ROUTES = {
@@ -17,7 +17,7 @@ const ROUTES = {
   '/insights': { title: 'Insights', sub: 'Movers, unusual spends, subscription audit and weekday patterns.', nav: 'insights', load: () => import('./views/insights.js'), pick: (m) => [m.insightsView, null] },
   '/goals': { title: 'Savings goals', sub: 'Progress rings, monthly amounts needed, one-tap contributions.', nav: 'goals', load: () => import('./views/goals.js'), pick: (m) => [m.goalsView, m.bindGoals] },
   '/bills': { title: 'Bills & calendar', sub: 'Every due date on one calendar — autopay, manual and overdue.', nav: 'bills', load: () => import('./views/bills.js'), pick: (m) => [m.billsView, m.bindBills] },
-  '/accounts': { title: 'Accounts & net worth', sub: 'Balances per account and the household net-worth trend.', nav: 'accounts', load: () => import('./views/accounts.js'), pick: (m) => [m.accountsView, null] },
+  '/accounts': { title: 'Accounts & net worth', sub: 'Balances per account and the household net-worth trend.', nav: 'accounts', load: () => import('./views/accounts.js'), pick: (m) => [m.accountsView, m.bindAccounts] },
 };
 
 const app = document.getElementById('app');
@@ -61,6 +61,11 @@ function renderChrome() {
 // Guards against a slow lazy load landing after the user has already
 // navigated elsewhere: only the latest render may paint.
 let renderSeq = 0;
+// The route of the last successful paint. A route change starts at the
+// top; a same-page re-render (budget edit, bill toggle, contribution,
+// month switch) keeps the reader where they are instead of yanking
+// the page to the top on every keystroke and click.
+let lastHash = null;
 async function render() {
   const seq = ++renderSeq;
   // The stored month can go stale: deleting (or re-dating) every
@@ -69,7 +74,9 @@ async function render() {
   // that still has transactions so the control and the page agree.
   const avail = monthsAvailable();
   if (avail.length && !avail.includes(getState().month)) setMonth(avail[avail.length - 1]);
-  const route = ROUTES[location.hash.replace(/^#/, '')] || ROUTES['/'];
+  const hashKey = location.hash.replace(/^#/, '') || '/';
+  const routeChanged = hashKey !== lastHash;
+  const route = ROUTES[hashKey] || ROUTES['/'];
   document.getElementById('page-title').textContent = route.title;
   document.getElementById('page-sub').textContent = route.sub;
   document.title = `HearthLedger — ${route.title}`;
@@ -82,21 +89,32 @@ async function render() {
     catch (e) { if (seq === renderSeq) app.innerHTML = '<p class="empty-note">That page failed to load — reload the page and try again.</p>'; return; }
     if (seq !== renderSeq) return;
   }
+  const y = window.scrollY;
   app.innerHTML = view();
   renderChrome();
   if (bind) bind({ render, toast });
-  window.scrollTo(0, 0);
+  // Scrolling to the top on every render also defeated the Bills
+  // page's Edit button: it asked to scroll its form into view, then
+  // this line threw the page back to the top with the open form
+  // 1,400px below the fold — the control looked broken.
+  if (routeChanged) window.scrollTo(0, 0); else window.scrollTo(0, y);
+  lastHash = hashKey;
 }
 
 document.getElementById('month-select').addEventListener('change', (e) => { setMonth(e.target.value); render(); });
 document.getElementById('quick-add').addEventListener('click', () => {
   setEditing(null);
   if (location.hash !== '#/transactions') location.hash = '#/transactions';
-  else render();
+  // Already on the ledger: the add form sits at the top, so go there
+  // after the paint (a same-page render now keeps the scroll place).
+  else render().then(() => window.scrollTo(0, 0));
 });
 document.getElementById('reset-demo').addEventListener('click', () => {
-  resetDemo(); setEditing(null);
-  Object.assign(txFilter, { q: '', category: 'all', account: 'all', type: 'all', month: 'all' });
+  // Reset restores the seed AND closes every open edit form: a bill or
+  // goal form left open across the reset would still read "Edit" for a
+  // record the user is no longer editing.
+  resetDemo(); setEditing(null); setEditingBill(null); setEditingGoal(null); setEditingAccount(null); setEditingCategory(null);
+  Object.assign(txFilter, { q: '', category: 'all', account: 'all', type: 'all', month: 'all', showAll: false });
   toast('Demo data reset'); render();
 });
 window.addEventListener('hashchange', render);

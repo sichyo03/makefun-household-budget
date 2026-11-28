@@ -5,14 +5,14 @@
 // Budget per-category spend) live in that view, so the first load
 // carries only what the dashboard and the chrome use. All pure reads
 // over store.js state; nothing here mutates.
-import { ACCOUNTS, CATEGORIES, TODAY } from './seed.js';
+import { TODAY } from './seed.js';
 import { getState, isBillPaid } from './store.js';
 
 export function categoryOf(id) {
-  return CATEGORIES.find((c) => c.id === id) || { id, label: id, color: '#999' };
+  return getState().categories.find((c) => c.id === id) || { id, label: id, color: '#999' };
 }
 export function accountOf(id) {
-  return ACCOUNTS.find((a) => a.id === id) || { id, label: id };
+  return getState().accounts.find((a) => a.id === id) || { id, label: id };
 }
 
 // ---------- months ----------
@@ -111,7 +111,7 @@ export function isRecurringTx(t) {
 // least $75, in the chosen month.
 export function anomalies(month) {
   const medians = new Map();
-  for (const c of CATEGORIES) {
+  for (const c of getState().categories) {
     const amounts = getState().transactions
       .filter((t) => t.category === c.id && t.amount < 0)
       .map((t) => -t.amount).sort((a, b) => a - b);
@@ -131,42 +131,70 @@ export function anomalies(month) {
 // reconcile with Transactions to the cent; bills with no charge yet
 // (upcoming months) keep the typical amount and are flagged estimated.
 export function billsForMonth(month) {
-  const m = Number(month.split('-')[1]);
+  const [y, m] = month.split('-').map(Number);
+  // A bill due on the 29th–31st falls on the month's last day in a
+  // shorter month — the date must be a real day of that month, and
+  // the calendar groups by the effective day, not the nominal one.
+  const dim = new Date(y, m, 0).getDate();
   const txs = monthTransactions(month);
+  // One ledger charge settles at most one bill: two definitions that
+  // share a due day, category and account (e.g. a second meter added
+  // by hand) must not both claim the same $94.13 charge and double
+  // the month's due total. The first definition in list order takes
+  // the actual; the next keeps its typical amount, flagged estimated.
+  const claimed = new Set();
   return getState().bills
     .filter((b) => !b.quarterly || [1, 4, 7, 10].includes(m))
     .map((b) => {
-      const date = `${month}-${String(b.dueDay).padStart(2, '0')}`;
+      const day = Math.min(b.dueDay, dim);
+      const date = `${month}-${String(day).padStart(2, '0')}`;
       const paid = isBillPaid(b.id, month);
-      const hits = txs.filter((t) => t.date === date && t.category === b.category && t.account === b.account && t.amount < 0);
+      const hits = txs.filter((t) => !claimed.has(t.id) && t.date === date && t.category === b.category && t.account === b.account && t.amount < 0);
       const actual = hits.length === 1 ? -hits[0].amount : null;
+      if (actual !== null) claimed.add(hits[0].id);
       // Overdue is simply unpaid and past its due date — including a
       // closed month's bill the user unmarks, not just this month's.
-      return { ...b, amount: actual ?? b.amount, estimated: actual === null, date, paid, overdue: !paid && date < TODAY };
+      return { ...b, dueDay: day, amount: actual ?? b.amount, estimated: actual === null, date, paid, overdue: !paid && date < TODAY };
     })
     .sort((a, b) => a.dueDay - b.dueDay);
 }
 
-// Unpaid bills that need attention now: anything already overdue
-// (this month or last — an unmarked bill from a closed month is still
-// owed) plus everything due through the horizon, spanning the month
-// boundary (late-November "due soon" must see early-December bills).
-// Sorted by due date, so overdue bills come first. Without the overdue
-// rows the dashboard could say "all clear" next to a bill that is
-// already late.
+// Unpaid bills that need attention now: anything already overdue in
+// the household's tracked history — not just this month or last (an
+// unmarked September bill is still owed in November, and the dashboard
+// must not say "all clear" next to it) — plus everything due through
+// the horizon, spanning the month boundary (late-November "due soon"
+// must see early-December bills). Sorted by due date, so overdue
+// bills come first. Tracked history is the unbroken run of months
+// ending now that carry ledger rows or bill marks: walking further
+// back across a silent gap would project today's bill definitions
+// onto years the household never tracked (one transaction dated 2015
+// invented 1,240 phantom overdue bills and buried December's real
+// ones), and a fixed month cap counted from that distant start would
+// drop the current month entirely.
 export function upcomingBills(withinDays) {
   const horizon = new Date(`${TODAY}T12:00:00`);
   horizon.setDate(horizon.getDate() + withinDays);
   const horizonStr = horizon.toISOString().slice(0, 10);
   const cur = monthOf(TODAY);
-  return [...billsForMonth(prevMonth(cur)), ...billsForMonth(cur), ...billsForMonth(nextMonth(cur))]
+  const active = new Set([...monthsAvailable(), ...Object.keys(getState().paidBills)]);
+  let start = cur;
+  for (let i = 0; i < 240; i++) {
+    const prev = prevMonth(start);
+    if (!active.has(prev)) break;
+    start = prev;
+  }
+  if (start === cur) start = prevMonth(cur);
+  const months = [];
+  for (let m = start; m <= nextMonth(cur); m = nextMonth(m)) months.push(m);
+  return months.flatMap((m) => billsForMonth(m))
     .filter((b) => !b.paid && b.date <= horizonStr)
     .sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
 export function accountBalances() {
   const txs = getState().transactions;
-  return ACCOUNTS.map((a) => {
+  return getState().accounts.map((a) => {
     const delta = txs.filter((t) => t.account === a.id).reduce((s, t) => s + t.amount, 0);
     return { id: a.id, label: a.label, kind: a.kind, opening: a.opening, balance: a.opening + delta };
   });

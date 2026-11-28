@@ -1,13 +1,32 @@
 // Budget planner: per-category monthly limits with even-pace markers,
 // overspend projections and alerts. Limits are editable in place. The
 // per-category spend helper lives here — its only consumer — so it
-// stays out of the first load.
+// stays out of the first load. Spending categories themselves are
+// managed here too (add, rename, recolour, delete): the planner is
+// where a household thinks in categories, and a fixed list would
+// force pets, travel or debt payments into the wrong bucket.
 import { TODAY } from '../seed.js';
-import { esc, fmt, fmt0, monthLabel, pct } from '../format.js';
-import { getState, setBudget } from '../store.js';
+import { cents, esc, fmt, fmt0, monthLabel, pct } from '../format.js';
+import { addCategory, deleteCategory, getState, setBudget, updateCategory } from '../store.js';
 import { categoryOf, monthTotals, monthTransactions } from '../stats.js';
 import { budgetBar } from '../charts.js';
-import { COLORS, daysInMonth, kpiCard, monthPhase, paceFrac } from './shared.js';
+import { daysInMonth, getEditingCategory, kpiCard, monthPhase, paceFrac, setEditingCategory } from './shared.js';
+
+// Income, savings and transfers are structural — the ledger reads
+// them by id and direction — so only spending categories are managed.
+const STRUCT = ['income', 'savings', 'transfer'];
+const PALETTE = ['#0e6b5c', '#e8a13d', '#3e6fa3', '#7a5c9e', '#c0453e', '#2e8b7a', '#e07a5f', '#577590', '#90a955', '#b56576', '#8a6d3b', '#4a7c59'];
+
+function spendingCats(state) {
+  return state.categories.filter((c) => !STRUCT.includes(c.id));
+}
+
+function categoryIdFor(state, label) {
+  const base = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'category';
+  let id = base, n = 2;
+  while (state.categories.some((c) => c.id === id)) id = `${base}-${n++}`;
+  return id;
+}
 
 function spentInCategory(month, category) {
   return monthTransactions(month)
@@ -61,7 +80,7 @@ export function budgetView() {
   html += `<section class="card section-gap"><div class="card-head"><h2>Category budgets — ${monthLabel(month)}</h2>
     <span class="card-sub head-note">The tick on each bar is even pace for today. Edit a limit and it saves instantly.</span></div>
     <table><thead><tr><th>Category</th><th class="col-progress">Progress</th><th class="num">Spent</th><th class="num">Limit</th><th class="num">Left</th><th>Status</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td><span class="cat-dot" style="background:${COLORS[r.category]}"></span><b>${esc(categoryOf(r.category).label)}</b></td>
+    ${rows.map((r) => `<tr><td><span class="cat-dot" style="background:${categoryOf(r.category).color}"></span><b>${esc(categoryOf(r.category).label)}</b></td>
       <td>${budgetBar(r.used, r.limit, pace)}</td>
       <td class="num">${fmt(r.used)}</td>
       <td class="num"><input class="budget-input" data-cat="${r.category}" type="number" min="0" step="10" value="${r.limit}" aria-label="Budget limit for ${esc(categoryOf(r.category).label)}"></td>
@@ -69,6 +88,29 @@ export function budgetView() {
       <td>${r.status}</td></tr>`).join('')}
     </tbody></table>
     <p class="empty-note">Unspent budget does not roll over automatically — the household sweeps leftovers into the emergency fund on the 24th (see Transactions &rarr; Savings transfer).</p></section>`;
+
+  const cats = spendingCats(state);
+  const editingCatId = getEditingCategory();
+  const editingCat = editingCatId ? cats.find((c) => c.id === editingCatId) : null;
+  const usedColors = new Set(state.categories.map((c) => c.color));
+  const cf = editingCat || { label: '', color: PALETTE.find((c) => !usedColors.has(c)) || '#999999' };
+  const cfLimit = editingCat ? (state.budgets[editingCat.id] ?? 0) : '';
+  html += `<section class="card section-gap"><div class="card-head"><h2>Categories</h2>
+    <span class="card-sub head-note">Your own spending categories — they appear in the ledger, bills and charts.</span></div>
+    <table><thead><tr><th>Category</th><th class="num">Limit</th><th class="num">Transactions</th><th class="num">Action</th></tr></thead><tbody>
+    ${cats.map((c) => `<tr><td><span class="cat-dot" style="background:${c.color}"></span><b>${esc(c.label)}</b></td>
+      <td class="num">${fmt0(state.budgets[c.id] ?? 0)}</td>
+      <td class="num">${state.transactions.filter((t) => t.category === c.id).length}</td>
+      <td class="num"><span class="row-actions"><button class="btn small ghost" type="button" data-edit-cat="${c.id}" title="Edit this category">Edit</button><button class="btn small ghost" type="button" data-del-cat="${c.id}" title="Delete this category">Delete</button></span></td></tr>`).join('')}
+    </tbody></table>
+    <form id="cat-form"><div class="form-grid">
+    <label class="field">Name<input type="text" name="label" value="${esc(cf.label)}" placeholder="e.g. Pets" required></label>
+    <label class="field">Monthly limit (USD)<input type="number" name="limit" min="0" step="10" value="${cfLimit}" placeholder="0" required></label>
+    <label class="field">Colour<input type="color" name="color" value="${cf.color}"></label>
+    </div><div class="form-actions"><button class="btn primary" type="submit">${editingCat ? 'Save category' : 'Add category'}</button>
+    ${editingCat ? '<button class="btn ghost" type="button" id="cat-cancel">Cancel edit</button>' : ''}
+    </div></form>
+    <p class="empty-note">Income, savings transfers and transfers are fixed — the ledger reads them by direction. A category with transactions or bills on it cannot be deleted; move those rows first.</p></section>`;
   return html;
 }
 
@@ -78,10 +120,56 @@ export function bindBudget({ render, toast }) {
       // Clearing the field is not a $0 budget: an empty, unreadable or
       // negative value leaves the limit unchanged (the re-render
       // restores it) instead of silently zeroing the category's plan.
-      if (input.value.trim() === '' || !isFinite(Number(input.value)) || Number(input.value) < 0) { toast('Enter a limit — left unchanged'); render(); return; }
-      setBudget(input.dataset.cat, Number(input.value));
+      const v = cents(Number(input.value));
+      if (input.value.trim() === '' || !isFinite(v) || v < 0) { toast('Enter a limit — left unchanged'); render(); return; }
+      setBudget(input.dataset.cat, v);
       toast('Budget updated');
       render();
     });
   });
+  document.querySelectorAll('[data-edit-cat]').forEach((b) => b.addEventListener('click', () => {
+    setEditingCategory(b.dataset.editCat);
+    // render() is async: scroll only after the paint, into the form
+    // that paint created (same discipline as the Bills form).
+    render().then(() => document.getElementById('cat-form')?.scrollIntoView({ block: 'center' }));
+  }));
+  document.querySelectorAll('[data-del-cat]').forEach((b) => b.addEventListener('click', () => {
+    const state = getState(), id = b.dataset.delCat;
+    // No ledger row or bill may be left naming a vanished category,
+    // and the household needs at least one place to put spending.
+    const txCount = state.transactions.filter((t) => t.category === id).length;
+    if (txCount) { toast(`That category has ${txCount} transaction${txCount === 1 ? '' : 's'} — recategorize or delete them first`); return; }
+    const billCount = state.bills.filter((x) => x.category === id).length;
+    if (billCount) { toast(`That category has ${billCount} bill${billCount === 1 ? '' : 's'} — move or delete them first`); return; }
+    if (spendingCats(state).length <= 1) { toast('Keep at least one spending category'); return; }
+    if (getEditingCategory() === id) setEditingCategory(null);
+    deleteCategory(id); toast('Category deleted'); render();
+  }));
+  const cancel = document.getElementById('cat-cancel');
+  if (cancel) cancel.addEventListener('click', () => { setEditingCategory(null); render(); });
+  const form = document.getElementById('cat-form');
+  if (form) {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const label = String(fd.get('label')).trim();
+      if (!label) { toast('Give the category a name'); return; }
+      const limitRaw = String(fd.get('limit')).trim();
+      const limit = cents(Number(limitRaw));
+      if (limitRaw === '' || !isFinite(limit) || limit < 0) { toast('Enter a limit — $0 or more'); return; }
+      const color = /^#[0-9a-fA-F]{6}$/.test(String(fd.get('color'))) ? String(fd.get('color')) : '#999999';
+      const state = getState();
+      const editingId = getEditingCategory();
+      const editing = editingId ? state.categories.find((x) => x.id === editingId) : null;
+      // Two categories with one name would be indistinguishable in
+      // every select, so a duplicate name is refused (the category
+      // being edited may keep its own name).
+      if (state.categories.some((c) => c.id !== (editing?.id || '') && c.label.trim().toLowerCase() === label.toLowerCase())) { toast('A category with that name already exists'); return; }
+      // The category being edited can be deleted while the form is
+      // open: the form then reads "Add category", so submit adds.
+      if (editing) { updateCategory(editing.id, { label, color }); setBudget(editing.id, limit); setEditingCategory(null); toast('Category updated'); }
+      else { const id = categoryIdFor(state, label); addCategory({ id, label, color }); setBudget(id, limit); setEditingCategory(null); toast('Category added'); }
+      render();
+    });
+  }
 }

@@ -1,10 +1,10 @@
 // Transactions: the full ledger — add/edit form, search and filters,
-// recurring badges, running in/out totals, CSV export and import.
+// recurring badges, running gross in/out totals, CSV export and import.
 // bindTransactions wires the page after each render (called by main.js).
-import { ACCOUNTS, CATEGORIES, TODAY } from '../seed.js';
-import { esc, fmt0, monthLabel } from '../format.js';
+import { TODAY } from '../seed.js';
+import { cents, esc, fmt0, monthLabel } from '../format.js';
 import { addTransaction, deleteTransaction, getState, nextId, updateTransaction } from '../store.js';
-import { categoryOf, monthsAvailable } from '../stats.js';
+import { accountOf, categoryOf, monthsAvailable } from '../stats.js';
 import { getEditing, setEditing, txFilter, txRow } from './shared.js';
 
 // A real calendar date, not just the shape: "2026-13-45" matches the
@@ -17,11 +17,8 @@ function isRealDate(s) {
 }
 
 // The ledger reads each category in one direction — income in, savings
-// and spending out; a transfer is either leg of a move between accounts.
-// So the sign follows the category and the Type choice only decides a
-// transfer's direction. (Category=Income + Type=Expense used to post a
-// negative "income" row that lowered the Income KPI and inflated the
-// category donut without touching Spent.)
+// and spending out; a transfer is either leg. So the sign follows the
+// category; Type only decides a transfer's direction.
 function signedAmount(category, type, abs) {
   if (category === 'income') return abs;
   if (category === 'transfer') return type === 'income' ? abs : -abs;
@@ -29,13 +26,24 @@ function signedAmount(category, type, abs) {
 }
 
 function filteredTransactions() {
+  // Surrounding spaces are not part of the search: "  Costco  " pasted
+  // or typed with a stray space must still find the Costco rows
+  // instead of reporting no matches.
+  const q = txFilter.q.trim().toLowerCase();
   return getState().transactions.filter((t) => {
     if (txFilter.month !== 'all' && t.date.slice(0, 7) !== txFilter.month) return false;
     if (txFilter.category !== 'all' && t.category !== txFilter.category) return false;
     if (txFilter.account !== 'all' && t.account !== txFilter.account) return false;
-    if (txFilter.type === 'income' && t.amount < 0) return false;
-    if (txFilter.type === 'expense' && t.amount >= 0) return false;
-    if (txFilter.q && !`${t.desc} ${categoryOf(t.category).label}`.toLowerCase().includes(txFilter.q.toLowerCase())) return false;
+    // The Type filter uses the site's definitions, like the KPIs:
+    // Income is the income category, Expenses the spending ones.
+    // Filtering by sign alone listed transfer-in legs as "Income"
+    // and sweeps as "Expenses", disagreeing with Income/Spent.
+    if (txFilter.type === 'income' && t.category !== 'income') return false;
+    if (txFilter.type === 'expense' && !(t.amount < 0 && t.category !== 'savings' && t.category !== 'transfer')) return false;
+    // Search covers the account name too: "checking" or "credit card"
+    // finds that account's rows, not only rows whose description
+    // happens to mention the account.
+    if (q && !`${t.desc} ${categoryOf(t.category).label} ${accountOf(t.account).label}`.toLowerCase().includes(q)) return false;
     return true;
   }).slice().reverse();
 }
@@ -48,13 +56,31 @@ export function transactionsView() {
   // filters on the vanished month and reports no matches. Fall back to
   // all months so the control and the page agree.
   if (txFilter.month !== 'all' && !monthsAvailable().includes(txFilter.month)) txFilter.month = 'all';
+  // Same for the account filter: an account deleted on the Accounts
+  // page (possible only with no rows on it) must not leave the select
+  // showing "All accounts" while the ledger filters on it.
+  if (txFilter.account !== 'all' && !state.accounts.some((a) => a.id === txFilter.account)) txFilter.account = 'all';
+  // Same for the category filter: a category deleted on the Budget
+  // page (possible only with no rows in it) must not leave the
+  // select showing "All categories" while the ledger filters on it.
+  if (txFilter.category !== 'all' && !state.categories.some((c) => c.id === txFilter.category)) txFilter.category = 'all';
   const rows = filteredTransactions();
+  const shown = txFilter.showAll ? rows : rows.slice(0, 40);
+  // Gross flows of the shown rows: internal transfers count on both
+  // legs, so "All accounts" gross in exceeds household income — the
+  // label says gross rather than masquerading as Income/Spent.
   const totalIn = rows.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
   const totalOut = rows.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0);
   const editing = getEditing() ? state.transactions.find((t) => t.id === getEditing()) : null;
-  const f = editing || { date: TODAY, desc: '', category: 'groceries', amount: '', account: 'checking' };
-  const catOptions = CATEGORIES.map((c) => `<option value="${c.id}"${f.category === c.id ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
-  const acctOptions = ACCOUNTS.map((a) => `<option value="${a.id}"${f.account === a.id ? ' selected' : ''}>${esc(a.label)}</option>`).join('');
+  // The add form defaults to Groceries while it exists; a household
+  // that deleted it gets its first spending category instead of a
+  // select with nothing chosen.
+  const defaultCat = state.categories.some((c) => c.id === 'groceries')
+    ? 'groceries'
+    : state.categories.find((c) => !['income', 'savings', 'transfer'].includes(c.id))?.id;
+  const f = editing || { date: TODAY, desc: '', category: defaultCat, amount: '', account: state.accounts[0]?.id };
+  const catOptions = state.categories.map((c) => `<option value="${c.id}"${f.category === c.id ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
+  const acctOptions = state.accounts.map((a) => `<option value="${a.id}"${f.account === a.id ? ' selected' : ''}>${esc(a.label)}</option>`).join('');
   const monthOptions = `<option value="all">All months</option>` + monthsAvailable().map((m) => `<option value="${m}"${txFilter.month === m ? ' selected' : ''}>${monthLabel(m)}</option>`).join('');
 
   let html = `<section class="card"><div class="card-head"><h2>${editing ? 'Edit transaction' : 'Add a transaction'}</h2>
@@ -71,19 +97,19 @@ export function transactionsView() {
     </div></form></section>`;
 
   html += `<section class="card section-gap"><div class="card-head"><h2>Ledger</h2>
-    <span class="ledger-totals">Showing <b>${rows.length}</b> &middot; in <b class="pos">${fmt0(totalIn)}</b> &middot; out <b>${fmt0(totalOut)}</b></span></div>
+    <span class="ledger-totals">Showing <b>${shown.length}</b>${shown.length < rows.length ? ` of <b>${rows.length}</b>` : ''} &middot; gross in <b class="pos">${fmt0(totalIn)}</b> &middot; gross out <b>${fmt0(totalOut)}</b></span></div>
     <div class="toolbar">
-    <label class="field search">Search<input type="search" id="tx-q" value="${esc(txFilter.q)}" placeholder="Search descriptions or categories…"></label>
+    <label class="field search">Search<input type="search" id="tx-q" value="${esc(txFilter.q)}" placeholder="Search descriptions, categories or accounts…"></label>
     <label class="field">Month<select id="tx-month">${monthOptions}</select></label>
-    <label class="field">Category<select id="tx-cat"><option value="all">All categories</option>${CATEGORIES.map((c) => `<option value="${c.id}"${txFilter.category === c.id ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select></label>
-    <label class="field">Account<select id="tx-acct"><option value="all">All accounts</option>${ACCOUNTS.map((a) => `<option value="${a.id}"${txFilter.account === a.id ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select></label>
+    <label class="field">Category<select id="tx-cat"><option value="all">All categories</option>${state.categories.map((c) => `<option value="${c.id}"${txFilter.category === c.id ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select></label>
+    <label class="field">Account<select id="tx-acct"><option value="all">All accounts</option>${state.accounts.map((a) => `<option value="${a.id}"${txFilter.account === a.id ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select></label>
     <label class="field">Type<select id="tx-type"><option value="all"${txFilter.type === 'all' ? ' selected' : ''}>All</option><option value="income"${txFilter.type === 'income' ? ' selected' : ''}>Income</option><option value="expense"${txFilter.type === 'expense' ? ' selected' : ''}>Expenses</option></select></label>
     <button class="btn" type="button" id="tx-export">Export CSV</button>
     <label class="btn file-btn">Import CSV<input type="file" id="tx-import" accept=".csv,text/csv" hidden></label>
     </div>
     ${rows.length ? `<table><thead><tr><th>Description</th><th>Category</th><th class="num">Amount</th><th class="num">Actions</th></tr></thead><tbody>
-      ${rows.slice(0, 40).map((t) => txRow(t, { actions: true })).join('')}</tbody></table>
-      ${rows.length > 40 ? '<p class="empty-note">First 40 shown — narrow the filters to see the rest.</p>' : ''}`
+      ${shown.map((t) => txRow(t, { actions: true })).join('')}</tbody></table>
+      ${rows.length > 40 ? `<div class="form-actions"><button class="btn" type="button" id="tx-showall">${txFilter.showAll ? 'Show first 40' : `Show all ${rows.length} transactions`}</button></div>` : ''}`
       : state.transactions.length ? '<p class="empty-note">No transactions match those filters.</p>' : '<p class="empty-note">No transactions yet — add the first one above.</p>'}
     </section>`;
   return html;
@@ -108,8 +134,8 @@ export function bindTransactions({ render, toast }) {
     txForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const fd = new FormData(txForm);
-      const amount = Math.abs(Number(fd.get('amount')) || 0);
-      // A $0 row moves no money and only clutters the ledger.
+      const amount = cents(Math.abs(Number(fd.get('amount')) || 0));
+      // Ledger amounts are exact cents; a $0 row moves no money.
       if (amount <= 0) { toast('Amount must be more than $0'); return; }
       const date = String(fd.get('date'));
       if (!isRealDate(date)) { toast('Pick a real calendar date'); return; }
@@ -137,11 +163,9 @@ export function bindTransactions({ render, toast }) {
     const cancel = document.getElementById('tx-cancel');
     if (cancel) cancel.addEventListener('click', () => { setEditing(null); render(); });
   }
-  // Search keeps focus and caret position across the re-render.
-  // render() is async (it awaits the lazy view module), so the focus
-  // restore must wait for the paint: restoring synchronously focuses
-  // the old input an instant before it is replaced, and every
-  // keystroke after the first lands nowhere.
+  // Search keeps focus/caret across the re-render. render() is async,
+  // so restore after the paint — restoring synchronously focuses the
+  // old input an instant before it is replaced.
   const q = document.getElementById('tx-q');
   if (q) {
     q.addEventListener('input', () => {
@@ -161,7 +185,12 @@ export function bindTransactions({ render, toast }) {
   };
   bindFilter('tx-month', 'month'); bindFilter('tx-cat', 'category');
   bindFilter('tx-acct', 'account'); bindFilter('tx-type', 'type');
-  app.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => { setEditing(b.dataset.edit); render(); window.scrollTo(0, 0); }));
+  const showAllBtn = document.getElementById('tx-showall');
+  if (showAllBtn) showAllBtn.addEventListener('click', () => { txFilter.showAll = !txFilter.showAll; render(); });
+  // The edit form sits at the top of the page: go there after the
+  // paint (render() is async, and a same-page render now keeps the
+  // scroll place instead of jumping to the top on its own).
+  app.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => { setEditing(b.dataset.edit); render().then(() => window.scrollTo(0, 0)); }));
   app.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => {
     // Deleting the row open in the edit form ends the edit: the form
     // falls back to "Add a transaction", and its next submit must add.
@@ -192,31 +221,44 @@ function exportCsv(toast) {
 function importCsv(file, render, toast) {
   file.text().then((text) => {
     const lines = text.split(/\r?\n/).filter((l) => l.trim());
-    const catIds = new Set(CATEGORIES.map((c) => c.id));
-    const acctIds = new Set(ACCOUNTS.map((a) => a.id));
-    // A row already in the ledger (same date, description, category,
-    // amount and account) is a duplicate: importing the site's own
-    // export must not double every figure. Rows naming a category or
-    // account the site does not know, $0 rows, impossible calendar
-    // dates, and amounts signed against their category (a negative
-    // "income" row, a positive grocery row) are invalid — the ledger
-    // reads each category in one direction, so they would corrupt the
-    // totals or invent a month. The site's own export always passes.
+    const catIds = new Set(getState().categories.map((c) => c.id));
+    const acctIds = new Set(getState().accounts.map((a) => a.id));
+    // A row already in the ledger is a duplicate: importing the
+    // site's own export must not double every figure. Unknown
+    // category/account, $0 rows, impossible dates and amounts signed
+    // against their category are invalid. The own export passes.
     const seen = new Set(getState().transactions.map((t) => `${t.date}|${t.desc}|${t.category}|${t.amount}|${t.account}`));
     let added = 0, dupes = 0, invalid = 0;
     // Skip the first line only when it is a header: a headerless bank
     // export starts with data, and dropping its first row silently
     // loses a transaction. A data row's first field is a real date.
     const firstField = ((lines[0] || '').match(/("([^"]|"")*"|[^,]*)/g) || [''])[0].replace(/^"|"$/g, '').trim();
-    const dataLines = isRealDate(firstField) ? lines : lines.slice(1);
+    // Bank exports also write dates as 2026/11/10: normalize the
+    // slash form to ISO so the real-date check (and the header test
+    // below) sees one shape. Day-first and month-first slash dates
+    // (10/11/2026) stay rejected — the two readings disagree, and a
+    // silently wrong month is worse than a counted invalid row.
+    const normDate = (s) => (/^\d{4}\/\d{2}\/\d{2}$/.test(s) ? s.replace(/\//g, '-') : s);
+    const dataLines = isRealDate(normDate(firstField)) ? lines : lines.slice(1);
     for (const line of dataLines) {
       const parts = line.match(/("([^"]|"")*"|[^,]*)/g).filter((p) => p !== '');
       if (parts.length < 5) { invalid += 1; continue; }
       const clean = (s) => s.replace(/^"|"$/g, '').replace(/""/g, '"').trim();
-      const date = clean(parts[0]), desc = clean(parts[1]), category = clean(parts[2]);
+      const date = normDate(clean(parts[0])), desc = clean(parts[1]), category = clean(parts[2]);
       // Bank exports write amounts as "-1,234.56" or "-$45.67": strip
       // the currency sign and thousands separators before parsing.
-      const amount = Number(clean(parts[3]).replace(/[$,\s]/g, '')), account = clean(parts[4]);
+      // Accounting exports also write negatives as "(45.00)" and some
+      // banks trail the minus ("45.00-"): both mean money out, so
+      // read them as negative instead of rejecting the row.
+      const rawAmt = clean(parts[3]).replace(/[$,\s]/g, '');
+      let amount;
+      if (/^\(.*\)$/.test(rawAmt)) amount = -Math.abs(Number(rawAmt.slice(1, -1)));
+      else if (rawAmt.endsWith('-')) amount = -Math.abs(Number(rawAmt.slice(0, -1)));
+      else amount = Number(rawAmt);
+      // Ledger amounts are exact cents: a 3-decimal bank amount would
+      // export at 2 decimals and re-import as a second row.
+      amount = cents(amount);
+      const account = clean(parts[4]);
       const signOk = category === 'income' ? amount > 0 : category === 'transfer' ? amount !== 0 : amount < 0;
       if (!isRealDate(date) || !desc || !isFinite(amount) || !signOk || !catIds.has(category) || !acctIds.has(account)) { invalid += 1; continue; }
       const key = `${date}|${desc}|${category}|${amount}|${account}`;

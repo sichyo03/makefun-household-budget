@@ -27,7 +27,7 @@ export function cashFlowChart(series) {
   let out = svgOpen(w, h, 'Cash flow by month: income versus spending');
   for (const v of [min, (min + max) / 2, max]) {
     out += `<line x1="${padL}" y1="${y(v)}" x2="${w - 10}" y2="${y(v)}" stroke="#e3dac7" stroke-width="1"/>`;
-    out += `<text x="${padL - 6}" y="${y(v) + 4}" font-size="10" fill="#75858f" text-anchor="end">${fmt0(v)}</text>`;
+    out += `<text x="${padL - 6}" y="${y(v) + 4}" font-size="10" fill="#5c6e7a" text-anchor="end">${fmt0(v)}</text>`;
   }
   if (min < 0) out += `<line x1="${padL}" y1="${zeroY}" x2="${w - 10}" y2="${zeroY}" stroke="#b9b0a0" stroke-width="1"/>`;
   series.forEach((s, i) => {
@@ -68,7 +68,7 @@ export function donutChart(rows, colors, size = 190) {
     angle = a2;
   }
   out += `<text x="${cx}" y="${cy - 2}" font-size="${valueSize}" font-weight="700" fill="#16232c" text-anchor="middle">${fmt0(total)}</text>`;
-  out += `<text x="${cx}" y="${cy + labelSize + 5}" font-size="${labelSize}" fill="#75858f" text-anchor="middle">spent</text>`;
+  out += `<text x="${cx}" y="${cy + labelSize + 5}" font-size="${labelSize}" fill="#5c6e7a" text-anchor="middle">spent</text>`;
   return `${out}</svg>`;
 }
 

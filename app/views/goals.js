@@ -1,19 +1,34 @@
 // Savings goals: progress rings, the monthly amount needed to hit each
-// target date, one-tap contributions, an add-your-own-goal form, and a
-// delete control per goal (removing a mistaken goal must not need a
-// full demo reset).
+// target date, one-tap contributions, an add-your-own-goal form, and
+// edit/delete controls per goal (correcting or removing a mistaken
+// goal must not need a full demo reset). Editing changes the name,
+// target, date or note only — the saved figure moves solely through
+// contributions, which post real transfers.
 // A contribution posts a savings transfer pair to the ledger (checking
 // out, savings in) dated today, so the sweep card, the sidebar and the
 // account balances all move with the ring — money is never created.
 import { TODAY } from '../seed.js';
-import { esc, fmt, fmt0, pct } from '../format.js';
-import { addGoal, addTransaction, contributeToGoal, deleteGoal, getState, nextId } from '../store.js';
+import { cents, esc, fmt, fmt0, pct } from '../format.js';
+import { addGoal, addTransaction, contributeToGoal, deleteGoal, getState, nextId, updateGoal } from '../store.js';
 import { monthTransactions } from '../stats.js';
 import { goalRing } from '../charts.js';
-import { kpiCard } from './shared.js';
+import { getEditingGoal, kpiCard, setEditingGoal } from './shared.js';
+
+// Which goal's edit form is open lives in shared.js, so the footer
+// reset can close the form too (see shared.js).
+
+// A real calendar date, not just the shape — the same rule the ledger
+// form applies, so an edit cannot set a target date that is not a day.
+function isRealDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
 
 export function goalsView() {
   const state = getState();
+  const editingGoalId = getEditingGoal();
   const totalSaved = state.goals.reduce((s, g) => s + g.saved, 0);
   const totalTarget = state.goals.reduce((s, g) => s + g.target, 0);
   // The sweep card reads the selected month's actual savings transfers
@@ -57,12 +72,18 @@ export function goalsView() {
       : daysLeft === 1 ? 'due tomorrow'
       : daysLeft < 61 ? `due in ${daysLeft} days`
       : `~${fmt0(needed / monthsLeft)}/mo needed`;
-    html += `<section class="card goal-card"><div class="goal-head"><h3>${esc(g.name)}</h3><span class="row-actions"><span class="chip">${fmt0(g.target)}</span><button class="btn small ghost" type="button" data-del-goal="${g.id}" title="Delete this goal">Delete</button></span></div>
+    html += `<section class="card goal-card"><div class="goal-head"><h3>${esc(g.name)}</h3><span class="row-actions"><span class="chip">${fmt0(g.target)}</span><button class="btn small ghost" type="button" data-edit-goal="${g.id}" title="Edit this goal">Edit</button><button class="btn small ghost" type="button" data-del-goal="${g.id}" title="Delete this goal">Delete</button></span></div>
       <div class="ring-wrap">${goalRing(g.saved, g.target, 92)}
       <div><div class="ring-num">${fmt0(g.saved)}</div><div class="goal-line">saved &middot; ${fmt0(needed)} to go</div>
       <div class="goal-line">Target ${g.by} &middot; ${needLine}</div></div></div>
       <p class="card-sub">${esc(g.note)}</p>
-      <form class="goal-form" data-goal="${g.id}"><input type="number" name="amount" min="1" step="1" placeholder="Add $" required><button class="btn primary" type="submit">Contribute</button></form></section>`;
+      ${editingGoalId === g.id ? `<form class="goal-edit" data-goal="${g.id}"><div class="form-grid">
+      <label class="field">Name<input type="text" name="name" value="${esc(g.name)}" required></label>
+      <label class="field">Target (USD)<input type="number" name="target" min="1" step="1" value="${g.target}" required></label>
+      <label class="field">Target date<input type="date" name="by" value="${g.by}" required></label>
+      <label class="field">Note<input type="text" name="note" value="${esc(g.note)}" placeholder="What is it for?"></label>
+      </div><div class="form-actions"><button class="btn primary" type="submit">Save goal</button><button class="btn ghost" type="button" data-cancel-goal>Cancel</button></div></form>`
+      : `<form class="goal-form" data-goal="${g.id}"><input type="number" name="amount" min="1" step="1" placeholder="Add $" aria-label="Contribution amount for ${esc(g.name)}" required><button class="btn primary" type="submit">Contribute</button></form>`}</section>`;
   }
   html += `</div><section class="card section-gap"><div class="card-head"><h2>Start a new goal</h2></div>
     <form id="goal-new"><div class="form-grid">
@@ -76,23 +97,60 @@ export function goalsView() {
 }
 
 export function bindGoals({ render, toast }) {
+  document.querySelectorAll('[data-edit-goal]').forEach((b) => b.addEventListener('click', () => {
+    setEditingGoal(b.dataset.editGoal); render();
+  }));
+  document.querySelectorAll('[data-cancel-goal]').forEach((b) => b.addEventListener('click', () => {
+    setEditingGoal(null); render();
+  }));
+  document.querySelectorAll('.goal-edit').forEach((form) => {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      // The same refusals as the add form and ledger: a blank name, a
+      // non-positive target or a date that is not a day would leave a
+      // card with a blank heading or a need line computed from
+      // nonsense. The saved figure is not editable here by design.
+      const name = String(fd.get('name')).trim();
+      if (!name) { toast('Give the goal a name'); return; }
+      const target = cents(Number(fd.get('target')));
+      if (!isFinite(target) || target < 1) { toast('Target must be at least $1'); return; }
+      const by = String(fd.get('by'));
+      if (!isRealDate(by)) { toast('Pick a real calendar date'); return; }
+      const g = getState().goals.find((x) => x.id === form.dataset.goal);
+      if (!g) { setEditingGoal(null); render(); return; }
+      updateGoal(g.id, { name, target, by, note: String(fd.get('note') || '') });
+      setEditingGoal(null);
+      toast('Goal updated'); render();
+    });
+  });
   document.querySelectorAll('[data-del-goal]').forEach((b) => b.addEventListener('click', () => {
+    // Deleting the goal open in the edit form ends the edit, so the
+    // form cannot outlive its goal.
+    if (getEditingGoal() === b.dataset.delGoal) setEditingGoal(null);
     deleteGoal(b.dataset.delGoal); toast('Goal deleted'); render();
   }));
   document.querySelectorAll('.goal-form').forEach((form) => {
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const amount = Number(new FormData(form).get('amount')) || 0;
+      const amount = cents(Number(new FormData(form).get('amount')) || 0);
       const g = getState().goals.find((x) => x.id === form.dataset.goal);
       if (!g || amount <= 0) { toast('Enter an amount above $0'); return; }
       // Only the part that fits under the target is applied and moved,
       // so an over-large contribution cannot push saved past target or
       // move more cash than the ring gains.
-      const applied = Math.min(amount, Math.max(0, g.target - g.saved));
+      const applied = cents(Math.min(amount, Math.max(0, g.target - g.saved)));
       if (applied <= 0) { toast('That goal is already fully funded'); return; }
       contributeToGoal(g.id, applied);
-      addTransaction({ id: nextId('tx'), date: TODAY, desc: `Transfer to ${g.name}`, category: 'savings', amount: -applied, account: 'checking' });
-      addTransaction({ id: nextId('tx'), date: TODAY, desc: `${g.name} deposit`, category: 'transfer', amount: applied, account: 'savings' });
+      // The sweep leaves the everyday account and lands in savings.
+      // Accounts are editable now, so resolve them from the state
+      // (the seed's checking/savings when present) instead of assuming
+      // those ids still exist.
+      const accts = getState().accounts;
+      const from = accts.find((a) => a.id === 'checking') || accts.find((a) => a.kind === 'bank') || accts[0];
+      const to = accts.find((a) => a.id === 'savings') || accts.find((a) => a.kind === 'bank' && a.id !== from.id) || from;
+      addTransaction({ id: nextId('tx'), date: TODAY, desc: `Transfer to ${g.name}`, category: 'savings', amount: -applied, account: from.id });
+      addTransaction({ id: nextId('tx'), date: TODAY, desc: `${g.name} deposit`, category: 'transfer', amount: applied, account: to.id });
       toast(applied < amount ? `Added ${fmt(applied)} — goal fully funded` : `Added ${fmt(applied)} to the goal`);
       render();
     });
@@ -107,11 +165,17 @@ export function bindGoals({ render, toast }) {
       // description.
       const name = String(fd.get('name')).trim();
       if (!name) { toast('Give the goal a name'); return; }
+      // The same refusals as the edit form: a target under $1 or a
+      // date that is not a day is refused with a message instead of
+      // being silently clamped or stored as-is.
+      const target = cents(Number(fd.get('target')));
+      if (!isFinite(target) || target < 1) { toast('Target must be at least $1'); return; }
+      const by = String(fd.get('by'));
+      if (!isRealDate(by)) { toast('Pick a real calendar date'); return; }
       addGoal({
-        id: nextId('g'), name,
-        target: Math.max(1, Number(fd.get('target')) || 1),
-        saved: Math.max(0, Number(fd.get('saved')) || 0),
-        by: String(fd.get('by')), note: String(fd.get('note') || ''),
+        id: nextId('g'), name, target,
+        saved: Math.max(0, cents(Number(fd.get('saved')) || 0)),
+        by, note: String(fd.get('note') || ''),
       });
       toast('Goal added'); render();
     });

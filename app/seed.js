@@ -184,6 +184,8 @@ export function seedState() {
     version: 3,
     month: '2026-11',
     transactions: buildTransactions(),
+    accounts: ACCOUNTS.map((a) => ({ ...a })),
+    categories: CATEGORIES.map((c) => ({ ...c })),
     budgets: { ...BUDGET_LIMITS },
     goals: GOALS.map((g) => ({ ...g })),
     bills: BILLS.map((b) => ({ ...b })),

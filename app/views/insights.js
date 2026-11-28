@@ -10,7 +10,7 @@ import {
   monthsAvailable, prevMonth, recurringMerchants, spendingByCategory,
 } from '../stats.js';
 import { svgOpen } from '../charts.js';
-import { COLORS, kpiCard } from './shared.js';
+import { kpiCard } from './shared.js';
 
 // Biggest category movers vs the previous month on record, absolute
 // dollars first. The comparison month is the last month that still has
@@ -60,9 +60,14 @@ function weekdayPattern() {
   }
   const occurrences = Array(7).fill(0);
   if (first) {
-    for (let d = new Date(`${first}T12:00:00`); d <= new Date(`${last}T12:00:00`); d.setDate(d.getDate() + 1)) {
-      occurrences[(d.getDay() + 6) % 7] += 1;
-    }
+    // Count occurrences arithmetically — whole weeks plus the
+    // remainder days from the first weekday — not day by day: a
+    // ledger reaching year 9999 made the walk freeze this page.
+    const days = Math.round((new Date(`${last}T12:00:00`) - new Date(`${first}T12:00:00`)) / 864e5) + 1;
+    const full = Math.floor(days / 7);
+    for (let i = 0; i < 7; i++) occurrences[i] = full;
+    const startDow = (new Date(`${first}T12:00:00`).getDay() + 6) % 7;
+    for (let i = 0; i < days % 7; i++) occurrences[(startDow + i) % 7] += 1;
   }
   const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   return sums.map((s, i) => ({ day: names[i], avg: occurrences[i] ? s / occurrences[i] : 0, total: s }));
@@ -134,11 +139,11 @@ export function insightsView() {
     ${isFirstMonth
       ? (movers.length
         ? `<p class="card-sub">${monthLabel(month)} is the first month on record — movers start next month. Biggest categories this month:</p>
-    ${movers.slice().sort((a, b) => b.cur - a.cur).slice(0, 8).map((m) => `<div class="mover"><span class="cat-dot" style="background:${COLORS[m.category]}"></span><div class="grow"><b>${esc(categoryOf(m.category).label)}</b><div class="mover-sub">first month on record</div></div>
+    ${movers.slice().sort((a, b) => b.cur - a.cur).slice(0, 8).map((m) => `<div class="mover"><span class="cat-dot" style="background:${categoryOf(m.category).color}"></span><div class="grow"><b>${esc(categoryOf(m.category).label)}</b><div class="mover-sub">first month on record</div></div>
       <b>${fmt0(m.cur)}</b></div>`).join('')}`
         : '<p class="empty-note">No spending on record yet — movers appear once expenses are recorded.</p>')
       : `<p class="card-sub">vs ${prevLabel}, biggest dollar swings first.</p>
-    ${movers.length ? movers.slice(0, 8).map((m) => `<div class="mover"><span class="cat-dot" style="background:${COLORS[m.category]}"></span><div class="grow"><b>${esc(categoryOf(m.category).label)}</b><div class="mover-sub">${fmt0(m.old)} &rarr; ${fmt0(m.cur)}</div></div>
+    ${movers.length ? movers.slice(0, 8).map((m) => `<div class="mover"><span class="cat-dot" style="background:${categoryOf(m.category).color}"></span><div class="grow"><b>${esc(categoryOf(m.category).label)}</b><div class="mover-sub">${fmt0(m.old)} &rarr; ${fmt0(m.cur)}</div></div>
       <span class="delta ${m.delta > 0 ? 'neg' : 'pos'}">${m.delta > 0 ? '+' : ''}${fmt0(m.delta)} (${m.pct === null ? 'new' : `${m.delta > 0 ? '+' : ''}${pct(m.pct)}`})</span></div>`).join('')
       : '<p class="empty-note">No spending in either month yet — movers appear once expenses are recorded.</p>'}`}
     </section>
@@ -153,7 +158,7 @@ export function insightsView() {
     <section class="card"><div class="card-head"><h2>Subscription &amp; bill audit</h2></div>
     <p class="card-sub">Detected from repeat charges across months. Yearly cost at the typical amount.</p>
     ${subs.length ? `<table><thead><tr><th>Charge</th><th class="num">Typical</th><th class="num">Per year</th><th class="num">Months seen</th></tr></thead><tbody>
-    ${subs.map((r) => `<tr><td><span class="cat-dot" style="background:${COLORS[r.category]}"></span>${esc(r.desc)}</td><td class="num">${fmt(r.typical)}</td><td class="num">${fmt0(r.yearly)}</td><td class="num">${r.months}</td></tr>`).join('')}
+    ${subs.map((r) => `<tr><td><span class="cat-dot" style="background:${categoryOf(r.category).color}"></span>${esc(r.desc)}</td><td class="num">${fmt(r.typical)}</td><td class="num">${fmt0(r.yearly)}</td><td class="num">${r.months}</td></tr>`).join('')}
     </tbody></table>` : '<p class="empty-note">No recurring charges detected yet — a charge repeating across 3+ months appears here.</p>'}${subOnly.length ? `<p class="empty-note">Cancelling the ${subOnly.length === 1 ? 'smallest subscription' : 'two smallest subscriptions'} would free about ${fmt0(subOnly.slice(-2).reduce((s, r) => s + r.yearly, 0))} a year.</p>` : ''}</section>
     <section class="card"><div class="card-head"><h2>Top merchants — ${monthLabel(month)}</h2></div>
     ${merchants.length ? merchants.map((m) => `<div class="mover"><div class="grow"><b>${esc(m.desc)}</b><div class="mover-sub">${m.count} visit${m.count === 1 ? '' : 's'} &middot; ${esc(categoryOf(m.category).label)}</div></div><b>${fmt0(m.total)}</b></div>`).join('')
