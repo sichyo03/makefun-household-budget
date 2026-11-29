@@ -27,13 +27,15 @@ household data, 11 recurring bills, 5 savings goals:**
   income/spent figures), a show-all control
   past the first 40 rows, CSV export and
   duplicate-safe CSV import (rows are validated — real calendar dates
-  in ISO or YYYY/MM/DD form, amounts signed for their category and
+  in ISO or YYYY/MM/DD form, category and account by id or by label
+  ("Groceries", "Joint checking"), amounts signed for their category and
   kept to exact cents (a 3-decimal bank amount is rounded, so an
   export always re-imports as a no-op; the same exact-cents rule
   covers bill amounts, goal targets, account openings and budget
   limits),
   bank-style "$1,234.56", accounting "(45.00)" and trailing-minus
-  amounts accepted, headerless files keep their first row — and exact
+  amounts accepted, semicolon- and tab-delimited files with decimal
+  commas ("-45,50") read too, headerless files keep their first row — and exact
   duplicates of ledger rows are skipped, so re-importing an export
   changes nothing). The
   add/edit form posts each category in its ledger direction (income in,
@@ -56,7 +58,8 @@ household data, 11 recurring bills, 5 savings goals:**
   needed to hit the target date (days left when the date is near),
   one-tap contributions (each posts a
   savings transfer to the ledger), add-your-own goal (blank names and
-  non-positive contributions are refused with a message), an edit
+  non-positive contributions are refused with a message; an
+  "already saved" figure above the target is capped at the target), an edit
   control per goal (name, target, date and note — the saved figure
   itself moves only through contributions), and a delete
   control per goal (removes the earmark only — saved money stays in its

@@ -1,12 +1,8 @@
-// Savings goals: progress rings, the monthly amount needed to hit each
-// target date, one-tap contributions, an add-your-own-goal form, and
-// edit/delete controls per goal (correcting or removing a mistaken
-// goal must not need a full demo reset). Editing changes the name,
-// target, date or note only — the saved figure moves solely through
-// contributions, which post real transfers.
-// A contribution posts a savings transfer pair to the ledger (checking
-// out, savings in) dated today, so the sweep card, the sidebar and the
-// account balances all move with the ring — money is never created.
+// Savings goals: progress rings, monthly amounts needed, one-tap
+// contributions, add/edit/delete controls. Editing changes name,
+// target, date or note only — saved moves solely through
+// contributions, which post a savings transfer pair to the ledger
+// dated today, so sweep card, sidebar and balances move together.
 import { TODAY } from '../seed.js';
 import { cents, esc, fmt, fmt0, pct } from '../format.js';
 import { addGoal, addTransaction, contributeToGoal, deleteGoal, getState, nextId, updateGoal } from '../store.js';
@@ -60,12 +56,8 @@ export function goalsView() {
     const monthsLeft = Math.max(1, Math.round(daysLeft / 30.44));
     const needed = Math.max(0, g.target - g.saved);
     // A monthly need only exists while the target date is months
-    // ahead: a passed date says so instead of demanding the whole
-    // remainder every month, a funded goal needs nothing more, and a
-    // date days away is stated in days — "~$1,800/mo" for a goal due
-    // in 18 days (or today) invents a monthly plan there is no month
-    // left to run, and rounding 45 days to one month overstates the
-    // true monthly rate by half.
+    // ahead: a passed date says so, a funded goal needs nothing,
+    // and a date days away is stated in days, not as a monthly plan.
     const needLine = needed === 0 ? 'fully funded'
       : daysLeft < 0 ? 'target date passed'
       : daysLeft === 0 ? 'due today'
@@ -119,6 +111,9 @@ export function bindGoals({ render, toast }) {
       if (!isRealDate(by)) { toast('Pick a real calendar date'); return; }
       const g = getState().goals.find((x) => x.id === form.dataset.goal);
       if (!g) { setEditingGoal(null); render(); return; }
+      // Two goals with one name would be indistinguishable on their
+      // cards, so a duplicate is refused (this goal may keep its name).
+      if (getState().goals.some((x) => x.id !== g.id && x.name.trim().toLowerCase() === name.toLowerCase())) { toast('A goal with that name already exists'); return; }
       updateGoal(g.id, { name, target, by, note: String(fd.get('note') || '') });
       setEditingGoal(null);
       toast('Goal updated'); render();
@@ -172,6 +167,7 @@ export function bindGoals({ render, toast }) {
       if (!isFinite(target) || target < 1) { toast('Target must be at least $1'); return; }
       const by = String(fd.get('by'));
       if (!isRealDate(by)) { toast('Pick a real calendar date'); return; }
+      if (getState().goals.some((x) => x.name.trim().toLowerCase() === name.toLowerCase())) { toast('A goal with that name already exists'); return; }
       addGoal({
         id: nextId('g'), name, target,
         saved: Math.max(0, cents(Number(fd.get('saved')) || 0)),

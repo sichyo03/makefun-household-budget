@@ -1,10 +1,7 @@
-// Accounts & net worth: live balances per account (opening figure plus
-// every transaction on it), the net-worth trend chart, and an allocation
-// bar. Accounts can be added, edited and deleted here — a new bank
-// account or a corrected opening figure must not need a full demo
-// reset, like a transaction, budget limit, goal or bill. The trend
-// chart and its month-end series live here — this is their only
-// consumer, so they stay out of the first load.
+// Accounts & net worth: live balances per account, the net-worth trend
+// chart, and an allocation bar. Accounts can be added, edited and
+// deleted here. The trend chart and its month-end series live here —
+// this is their only consumer, so they stay out of the first load.
 import { TODAY } from '../seed.js';
 import { cents, esc, fmt, fmt0, sharePcts, shortMonth } from '../format.js';
 import { addAccount, deleteAccount, getState, nextId, updateAccount } from '../store.js';
@@ -36,7 +33,7 @@ function netWorthSeries() {
 
 // Net-worth area line over month-end snapshots.
 function netWorthChart(points) {
-  const w = 640, h = 196, padL = 52, padB = 24, padT = 16;
+  const w = 640, h = 196, padB = 24, padT = 16;
   const vals = points.map((p) => p.value);
   // Whole-thousand axis bounds so labels read $18,000 / $24,000 / $30,000.
   // An all-zero net worth rounds both bounds to $0, and dividing by
@@ -44,21 +41,28 @@ function netWorthChart(points) {
   const min = Math.floor(Math.min(...vals) * 0.97 / 1000) * 1000;
   let max = Math.ceil(Math.max(...vals) * 1.02 / 1000) * 1000;
   if (max <= min) max = min + 1000;
+  // Widen the gutter to the longest axis label (see cashFlowChart);
+  // seed labels keep 55px.
+  const padL = Math.max(52, Math.max(...[0, 0.5, 1].map((f) => fmt0(min + (max - min) * f).length)) * 7 + 6);
   const iw = w - padL - 12, ih = h - padB - padT;
+  // Month labels thin out like the cash-flow chart's (see charts.js).
+  const stepSlots = Math.max(1, Math.ceil(22 / (iw / (points.length - 1))));
+  const shown = Math.min(points.length, Math.floor((points.length - 1) / stepSlots) + 1);
+  const labelIdx = new Set(Array.from({ length: shown }, (_, k) => Math.round(k * (points.length - 1) / Math.max(1, shown - 1))));
   const x = (i) => padL + (iw * i) / (points.length - 1);
   const y = (v) => padT + ih * (1 - (v - min) / (max - min));
   let out = svgOpen(w, h, 'Net worth trend');
   for (const frac of [0, 0.5, 1]) {
     const yy = padT + ih * (1 - frac);
     out += `<line x1="${padL}" y1="${yy}" x2="${w - 12}" y2="${yy}" stroke="#e3dac7"/>`;
-    out += `<text x="${padL - 6}" y="${yy + 4}" font-size="10" fill="#5c6e7a" text-anchor="end">${fmt0(min + (max - min) * frac)}</text>`;
+    out += `<text x="${padL - 6}" y="${yy + 4}" font-size="12" fill="#5c6e7a" text-anchor="end">${fmt0(min + (max - min) * frac)}</text>`;
   }
   const line = points.map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
   out += `<polygon points="${padL},${padT + ih} ${line} ${x(points.length - 1)},${padT + ih}" fill="rgba(14,107,92,.14)"/>`;
   out += `<polyline points="${line}" fill="none" stroke="#0e6b5c" stroke-width="2.5"/>`;
   points.forEach((p, i) => {
     out += `<circle cx="${x(i)}" cy="${y(p.value)}" r="3.5" fill="#0e6b5c"/>`;
-    out += `<text x="${x(i)}" y="${h - 7}" font-size="11" fill="#41525e" text-anchor="middle">${shortMonth(p.month)}</text>`;
+    if (labelIdx.has(i)) out += `<text x="${x(i)}" y="${h - 7}" font-size="11" fill="#41525e" text-anchor="middle">${shortMonth(p.month)}</text>`;
   });
   const last = points[points.length - 1];
   out += `<text x="${x(points.length - 1)}" y="${y(last.value) - 10}" font-size="13" font-weight="700" fill="#0a4f43" text-anchor="end">${fmt0(last.value)}</text>`;

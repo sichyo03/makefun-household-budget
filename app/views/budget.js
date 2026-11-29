@@ -1,14 +1,13 @@
 // Budget planner: per-category monthly limits with even-pace markers,
 // overspend projections and alerts. Limits are editable in place. The
 // per-category spend helper lives here — its only consumer — so it
-// stays out of the first load. Spending categories themselves are
-// managed here too (add, rename, recolour, delete): the planner is
-// where a household thinks in categories, and a fixed list would
-// force pets, travel or debt payments into the wrong bucket.
+// stays out of the first load. Spending categories are managed here
+// too (add, rename, recolour, delete) — a fixed list would force
+// pets or travel into the wrong bucket.
 import { TODAY } from '../seed.js';
 import { cents, esc, fmt, fmt0, monthLabel, pct } from '../format.js';
 import { addCategory, deleteCategory, getState, setBudget, updateCategory } from '../store.js';
-import { categoryOf, monthTotals, monthTransactions } from '../stats.js';
+import { categoryOf, isRecurringTx, monthTotals, monthTransactions } from '../stats.js';
 import { budgetBar } from '../charts.js';
 import { daysInMonth, getEditingCategory, kpiCard, monthPhase, paceFrac, setEditingCategory } from './shared.js';
 
@@ -56,7 +55,7 @@ export function budgetView() {
     // subscriptions, utilities) is already fully posted — projecting it
     // linearly would invent spending that cannot happen.
     const catTxs = monthTransactions(month).filter((t) => t.category === category && t.amount < 0);
-    const fixed = catTxs.length > 0 && catTxs.every((t) => t.recurring);
+    const fixed = catTxs.length > 0 && catTxs.every((t) => isRecurringTx(t));
     const projected = pace && !fixed ? used / pace : used;
     let status;
     if (frac > 1) {

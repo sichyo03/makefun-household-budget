@@ -1,12 +1,10 @@
-// Dashboard: the month at a glance. KPI cards, a live data-counts strip,
-// compact attention cards (over-budget categories, unusual spends), the
-// cash-flow and category charts, then budget health, bills due soon, top
-// goals and the latest activity. Every figure is computed from the ledger.
+// Dashboard: the month at a glance — KPIs, charts, budget health,
+// bills due soon, top goals, latest activity. All from the ledger.
 import { TODAY } from '../seed.js';
 import { esc, fmt, fmt0, monthLabel, pct, sharePcts, shortMonth } from '../format.js';
 import { getState } from '../store.js';
 import {
-  anomalies, cashFlowSeries, categoryOf, monthTotals, monthTransactions,
+  anomalies, cashFlowSeries, categoryOf, isRecurringTx, monthTotals, monthTransactions,
   monthsAvailable, netWorthNow, spendingByCategory, upcomingBills,
 } from '../stats.js';
 import { budgetBar, cashFlowChart, donutChart, goalRing } from '../charts.js';
@@ -34,7 +32,7 @@ export function dashboardView() {
   const monthTxs = monthTransactions(month);
   const isFixed = (cat) => {
     const txs = monthTxs.filter((t) => t.category === cat && t.amount < 0);
-    return txs.length > 0 && txs.every((t) => t.recurring);
+    return txs.length > 0 && txs.every((t) => isRecurringTx(t));
   };
   const near = cats.filter((c) => state.budgets[c.category] && c.total <= state.budgets[c.category] && c.total >= state.budgets[c.category] * 0.8 && !isFixed(c.category));
   const recent = state.transactions.slice(-8).reverse();

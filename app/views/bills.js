@@ -1,10 +1,7 @@
-// Bills & calendar: every due date on one month calendar (autopay,
-// manual, paid, overdue) plus a bills table with mark-paid toggles and
-// add/edit/delete controls — a mistaken bill must be correctable in
-// place, like a transaction, budget limit or goal, not only by a full
-// demo reset. Editing a bill changes its definition (name, due day,
-// typical amount, account, category, flags); charges already in the
-// ledger stay, and paid marks are kept per bill id and month.
+// Bills & calendar: due dates on one month calendar plus a bills
+// table with mark-paid toggles and add/edit/delete controls.
+// Editing changes the definition only; ledger charges stay, and
+// paid marks are kept per bill id and month.
 import { TODAY } from '../seed.js';
 import { cents, esc, fmt, fmt0, monthLabel, shortMonth } from '../format.js';
 import { addBill, deleteBill, getState, nextId, toggleBillPaid, updateBill } from '../store.js';
@@ -40,10 +37,8 @@ export function billsView() {
       + `</div>`;
   }
 
-  // Bills not due this month (quarterly ones in an off month) still
-  // need their Edit/Delete controls: without a row here the definition
-  // is unreachable for eight months a year, and adding a quarterly
-  // bill in November would toast "added" while showing nothing.
+  // Bills not due this month still need Edit/Delete controls, or
+  // the definition is unreachable for eight months a year.
   const dueIds = new Set(bills.map((b) => b.id));
   const offMonth = state.bills.filter((b) => !dueIds.has(b.id));
   const nextDue = (b) => {
@@ -143,6 +138,10 @@ export function bindBills({ render, toast }) {
       // the form then reads "Add a bill", so the submit must add.
       const editingId = getEditingBill();
       const editing = editingId ? getState().bills.find((x) => x.id === editingId) : null;
+      // Two bills with one name would be indistinguishable in the
+      // calendar and table, so a duplicate is refused (the bill
+      // being edited may keep its own name).
+      if (getState().bills.some((x) => x.id !== (editing?.id || '') && x.name.trim().toLowerCase() === name.toLowerCase())) { toast('A bill with that name already exists'); return; }
       if (editing) { updateBill(editing.id, patch); setEditingBill(null); toast('Bill updated'); }
       else { setEditingBill(null); addBill({ id: nextId('b'), ...patch }); toast('Bill added'); }
       render();

@@ -84,7 +84,7 @@ function weekdayChart(pattern) {
     const bh = ih * (p.avg / max);
     out += `<rect x="${cx - bw / 2}" y="${padT + ih - bh}" width="${bw}" height="${bh}" rx="4" fill="${i >= 5 ? '#e8a13d' : '#0e6b5c'}"/>`;
     out += `<text x="${cx}" y="${h - 7}" font-size="11" fill="#41525e" text-anchor="middle">${p.day}</text>`;
-    out += `<text x="${cx}" y="${padT + ih - bh - 5}" font-size="10.5" fill="#16232c" text-anchor="middle">${fmt0(p.avg)}</text>`;
+    out += `<text x="${cx}" y="${padT + ih - bh - 5}" font-size="12" fill="#16232c" text-anchor="middle">${fmt0(p.avg)}</text>`;
   });
   return `${out}</svg>`;
 }

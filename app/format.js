@@ -24,8 +24,7 @@ export function fmt0(n) {
 export function pct(x) { return `${Math.round(x * 100)}%`; }
 
 // Integer percents for shares of one whole, summing to exactly 100:
-// leftover points go to the largest fractional remainders (ties:
-// larger share, then list order), since per-share rounding sums to 99/101.
+// leftover points go to the largest fractional remainders.
 export function sharePcts(values) {
   const total = values.reduce((s, v) => s + v, 0);
   if (!(total > 0)) return values.map(() => 0);

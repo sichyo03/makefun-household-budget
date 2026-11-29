@@ -3,7 +3,7 @@
 // bindTransactions wires the page after each render (called by main.js).
 import { TODAY } from '../seed.js';
 import { cents, esc, fmt0, monthLabel } from '../format.js';
-import { addTransaction, deleteTransaction, getState, nextId, updateTransaction } from '../store.js';
+import { addTransaction, addTransactions, deleteTransaction, getState, nextId, updateTransaction } from '../store.js';
 import { accountOf, categoryOf, monthsAvailable } from '../stats.js';
 import { getEditing, setEditing, txFilter, txRow } from './shared.js';
 
@@ -221,56 +221,68 @@ function exportCsv(toast) {
 function importCsv(file, render, toast) {
   file.text().then((text) => {
     const lines = text.split(/\r?\n/).filter((l) => l.trim());
-    const catIds = new Set(getState().categories.map((c) => c.id));
-    const acctIds = new Set(getState().accounts.map((a) => a.id));
-    // A row already in the ledger is a duplicate: importing the
-    // site's own export must not double every figure. Unknown
-    // category/account, $0 rows, impossible dates and amounts signed
-    // against their category are invalid. The own export passes.
+    // Category/account may be the id (the site's export) or the label
+    // a spreadsheet shows ("Groceries", "Joint checking"): resolve
+    // both, case-insensitively, to the id the ledger stores.
+    const catMap = new Map(getState().categories.flatMap((c) => [[c.id, c.id], [c.label.toLowerCase(), c.id]]));
+    const acctMap = new Map(getState().accounts.flatMap((a) => [[a.id, a.id], [a.label.toLowerCase(), a.id]]));
+    // A row already in the ledger is a duplicate (the site's own
+    // export must not double every figure). Unknown
+    // category/account, $0 rows, impossible dates and
+    // category-missigned amounts are invalid.
     const seen = new Set(getState().transactions.map((t) => `${t.date}|${t.desc}|${t.category}|${t.amount}|${t.account}`));
+    // Valid rows are collected and added in one batch at the end
+    // (addTransactions: one sort, one save) instead of one ledger
+    // write per row.
+    const batch = [];
     let added = 0, dupes = 0, invalid = 0;
-    // Skip the first line only when it is a header: a headerless bank
-    // export starts with data, and dropping its first row silently
-    // loses a transaction. A data row's first field is a real date.
-    const firstField = ((lines[0] || '').match(/("([^"]|"")*"|[^,]*)/g) || [''])[0].replace(/^"|"$/g, '').trim();
-    // Bank exports also write dates as 2026/11/10: normalize the
-    // slash form to ISO so the real-date check (and the header test
-    // below) sees one shape. Day-first and month-first slash dates
-    // (10/11/2026) stay rejected — the two readings disagree, and a
-    // silently wrong month is worse than a counted invalid row.
+    // Skip line 1 only if it is a header (a headerless export starts
+    // with a real date). Sniff ;/tab delimiters from line 1 (quoted
+    // fields stripped; 4+ separators to switch).
+    const bare = (lines[0] || '').replace(/"([^"]|"")*"/g, '');
+    const delim = [';', '\t'].find((d) => bare.split(d).length > 4) || ',';
+    const splitRe = new RegExp('("([^"]|"")*"|[^' + delim + ']*)', 'g');
+    const firstField = ((lines[0] || '').match(splitRe) || [''])[0].replace(/^"|"$/g, '').trim();
+    // 2026/11/10 normalizes to ISO; 10/11/2026 stays rejected (the
+    // day/month readings disagree).
     const normDate = (s) => (/^\d{4}\/\d{2}\/\d{2}$/.test(s) ? s.replace(/\//g, '-') : s);
     const dataLines = isRealDate(normDate(firstField)) ? lines : lines.slice(1);
     for (const line of dataLines) {
-      const parts = line.match(/("([^"]|"")*"|[^,]*)/g).filter((p) => p !== '');
+      const parts = line.match(splitRe).filter((p) => p !== '');
       if (parts.length < 5) { invalid += 1; continue; }
       const clean = (s) => s.replace(/^"|"$/g, '').replace(/""/g, '"').trim();
-      const date = normDate(clean(parts[0])), desc = clean(parts[1]), category = clean(parts[2]);
-      // Bank exports write amounts as "-1,234.56" or "-$45.67": strip
-      // the currency sign and thousands separators before parsing.
-      // Accounting exports also write negatives as "(45.00)" and some
-      // banks trail the minus ("45.00-"): both mean money out, so
-      // read them as negative instead of rejecting the row.
-      const rawAmt = clean(parts[3]).replace(/[$,\s]/g, '');
+      const date = normDate(clean(parts[0])), desc = clean(parts[1]);
+      const catRaw = clean(parts[2]);
+      const category = catMap.get(catRaw) || catMap.get(catRaw.toLowerCase());
+      // Amounts arrive as "-1,234.56", "-$45.67", "(45.00)" or
+      // "45.00-" (the last two are accounting negatives): strip the
+      // currency sign/separators, read those as money out. With a
+      // non-comma delimiter a comma is the decimal mark ("-45,50");
+      // the last separator decides, so "1,234.56" still parses US.
+      let rawAmt = clean(parts[3]).replace(/[$\s]/g, '');
+      if (delim === ',') rawAmt = rawAmt.replace(/,/g, '');
+      else if (rawAmt.includes(',')) rawAmt = rawAmt.lastIndexOf(',') > rawAmt.lastIndexOf('.') ? rawAmt.replace(/\./g, '').replace(',', '.') : rawAmt.replace(/,/g, '');
       let amount;
       if (/^\(.*\)$/.test(rawAmt)) amount = -Math.abs(Number(rawAmt.slice(1, -1)));
       else if (rawAmt.endsWith('-')) amount = -Math.abs(Number(rawAmt.slice(0, -1)));
       else amount = Number(rawAmt);
-      // Ledger amounts are exact cents: a 3-decimal bank amount would
-      // export at 2 decimals and re-import as a second row.
+      // Exact cents, so a 3-decimal bank amount round-trips as one row.
       amount = cents(amount);
-      const account = clean(parts[4]);
+      const acctRaw = clean(parts[4]);
+      const account = acctMap.get(acctRaw) || acctMap.get(acctRaw.toLowerCase());
       const signOk = category === 'income' ? amount > 0 : category === 'transfer' ? amount !== 0 : amount < 0;
-      if (!isRealDate(date) || !desc || !isFinite(amount) || !signOk || !catIds.has(category) || !acctIds.has(account)) { invalid += 1; continue; }
+      if (!isRealDate(date) || !desc || !isFinite(amount) || !signOk || !category || !account) { invalid += 1; continue; }
       const key = `${date}|${desc}|${category}|${amount}|${account}`;
       if (seen.has(key)) { dupes += 1; continue; }
       seen.add(key);
-      addTransaction({ id: nextId('tx'), date, desc, category, amount, account });
+      batch.push({ id: nextId('tx'), date, desc, category, amount, account });
       added += 1;
     }
+    if (batch.length) addTransactions(batch);
     const notes = [];
     if (dupes) notes.push(`${dupes} duplicate${dupes === 1 ? '' : 's'} skipped`);
     if (invalid) notes.push(`${invalid} invalid row${invalid === 1 ? '' : 's'} skipped`);
-    toast(added ? `Imported ${added} transactions${notes.length ? ` · ${notes.join(' · ')}` : ''}` : (notes.length ? `Nothing imported · ${notes.join(' · ')}` : 'No valid rows found in that CSV'));
+    toast(added ? `Imported ${added} transaction${added === 1 ? '' : 's'}${notes.length ? ` · ${notes.join(' · ')}` : ''}` : (notes.length ? `Nothing imported · ${notes.join(' · ')}` : 'No valid rows found in that CSV'));
     render();
   }).catch(() => toast('Could not read that file'));
 }

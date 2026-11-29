@@ -13,22 +13,17 @@ function load() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && parsed.version === 3 && Array.isArray(parsed.transactions)) {
-        // A partial or mistyped save (hand-edited storage, a truncated
-        // write) must not blank the site: each key is taken only if it
-        // has the shape the views expect, else the seed's value stands.
+        // A partial or mistyped save must not blank the site: each key
+        // is taken only if it has the shape the views expect.
         const seed = seedState();
         const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
         const finite = (v) => Number.isFinite(v);
-        // The same validity the forms enforce, so a save can never hold
-        // a row the site could not write: real dates, known
-        // category/account, amounts signed for their category,
-        // non-blank names, due days 1–31 — and every money figure
-        // (amounts, openings, limits, goal figures, bills) heals to
-        // exact cents.
-        // Accounts live in the state (the household can add, rename
-        // and remove them), so the known-account set comes from the
-        // save's own account list. A list that is empty, mistyped or
-        // has duplicate ids falls back to the seed's five accounts.
+        // The same validity the forms enforce (real dates, known
+        // category/account, category-signed amounts, non-blank names,
+        // due days 1–31), and every money figure heals to exact cents.
+        // Accounts live in the state, so the known set comes from the
+        // save's own list; an empty/mistyped/duplicate-id list falls
+        // back to the seed's five.
         const KINDS = new Set(['bank', 'cash', 'credit', 'invest']);
         const acctRows = Array.isArray(parsed.accounts)
           ? parsed.accounts.filter((a) => isObj(a) && typeof a.id === 'string' && a.id && typeof a.label === 'string' && a.label.trim() && finite(a.opening) && KINDS.has(a.kind))
@@ -37,12 +32,10 @@ function load() {
           ? acctRows.map((a) => ({ id: a.id, label: a.label, opening: cents(a.opening), kind: a.kind }))
           : seed.accounts;
         const acctIds = new Set(accounts.map((a) => a.id));
-        // Categories live in the state too (the household can add,
-        // rename and remove spending categories), so the known set
-        // comes from the save's own list. Income, savings and
-        // transfers are structural — the ledger reads them by id —
-        // so a list missing any of them, empty or with duplicate ids
-        // falls back to the seed's thirteen.
+        // Categories live in the state too, so the known set comes
+        // from the save's own list. Income, savings and transfers are
+        // structural (read by id): a list missing any of them, empty
+        // or with duplicate ids falls back to the seed's thirteen.
         const STRUCT = ['income', 'savings', 'transfer'];
         const catRows = Array.isArray(parsed.categories)
           ? parsed.categories.filter((c) => isObj(c) && typeof c.id === 'string' && c.id && typeof c.label === 'string' && c.label.trim())
@@ -61,14 +54,12 @@ function load() {
         };
         const isMonth = (s) => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
         const signOk = (t) => t.category === 'income' ? t.amount > 0 : t.category === 'transfer' ? t.amount !== 0 : t.amount < 0;
-        // Edit/delete act by id, so a save holding two rows under one
-        // id would delete or edit both at once. The site never writes
-        // duplicates (nextId checks), so keep the first of each id.
+        // Edit/delete act by id, so keep only the first row per id —
+        // duplicates would be edited or deleted together.
         const uniq = (rows) => { const seen = new Set(); return rows.filter((r) => { if (seen.has(r.id)) return false; seen.add(r.id); return true; }); };
         // Budgets always cover every spending category: seed limits
-        // (0 for a category the household added) overlaid with known
-        // non-negative limits only, so a partial object cannot shrink
-        // the planner or leave health rows at "$812 / $0".
+        // overlaid with known non-negative ones only, so a partial
+        // object cannot shrink the planner.
         const budgets = {};
         for (const c of categories) if (!STRUCT.includes(c.id)) budgets[c.id] = seed.budgets[c.id] ?? 0;
         if (isObj(parsed.budgets)) for (const [k, v] of Object.entries(parsed.budgets)) if (k in budgets && finite(v) && v >= 0) budgets[k] = cents(v);
@@ -81,7 +72,7 @@ function load() {
           accounts,
           categories,
           budgets,
-          goals: Array.isArray(parsed.goals) ? uniq(parsed.goals.filter((g) => isObj(g) && typeof g.id === 'string' && g.id && typeof g.name === 'string' && g.name.trim() && finite(g.target) && g.target >= 1 && finite(g.saved) && g.saved >= 0 && isRealDate(g.by) && typeof g.note === 'string').map((g) => ({ ...g, target: cents(g.target), saved: cents(g.saved) }))) : seed.goals,
+          goals: Array.isArray(parsed.goals) ? uniq(parsed.goals.filter((g) => isObj(g) && typeof g.id === 'string' && g.id && typeof g.name === 'string' && g.name.trim() && finite(g.target) && g.target >= 1 && finite(g.saved) && g.saved >= 0 && isRealDate(g.by) && typeof g.note === 'string').map((g) => ({ ...g, target: cents(g.target), saved: Math.min(cents(g.saved), cents(g.target)) }))) : seed.goals,
           bills: Array.isArray(parsed.bills) ? uniq(parsed.bills.filter((b) => isObj(b) && typeof b.id === 'string' && b.id && typeof b.name === 'string' && b.name.trim() && Number.isInteger(b.dueDay) && b.dueDay >= 1 && b.dueDay <= 31 && finite(b.amount) && cents(b.amount) > 0 && acctIds.has(b.account) && billCatIds.has(b.category) && typeof b.autopay === 'boolean' && (b.quarterly === undefined || typeof b.quarterly === 'boolean')).map((b) => ({ ...b, amount: cents(b.amount) }))) : seed.bills,
           paidBills: Object.keys(paidBills).length ? paidBills : seed.paidBills,
         };
@@ -93,7 +84,13 @@ function load() {
 
 export function getState() { return state; }
 
+// Bumped on every save so stats.js caches can tell a changed state
+// from the last render without re-scanning the ledger.
+let version = 0;
+export function stateVersion() { return version; }
+
 export function save() {
+  version++;
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch (e) { /* storage full or blocked: keep working in memory */ }
 }
@@ -101,9 +98,8 @@ export function save() {
 export function resetDemo() { state = seedState(); save(); }
 export function setMonth(month) { state.month = month; save(); }
 
-// Ids must stay unique across page loads: the sequence restarts each
-// load, so a per-load time stamp keeps sessions distinct and the
-// existence check never reuses an id already in the state.
+// Ids stay unique across loads: a per-load time stamp plus an
+// existence check, so no id already in the state is reused.
 const idStamp = Date.now().toString(36);
 let idSeq = 100000;
 export function nextId(prefix) {
@@ -117,6 +113,14 @@ const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
 
 export function addTransaction(tx) {
   state.transactions.push(tx);
+  state.transactions.sort(byDate);
+  save();
+}
+
+// Bulk add for CSV import: one sort and one save for the whole file
+// (row-by-row froze the page on a 2,000-row bank export).
+export function addTransactions(list) {
+  state.transactions.push(...list);
   state.transactions.sort(byDate);
   save();
 }
@@ -176,14 +180,16 @@ export function contributeToGoal(id, amount) {
   if (g) { g.saved = Math.min(g.target, Math.max(0, cents(g.saved + amount))); save(); }
 }
 
-export function addGoal(goal) { state.goals.push(goal); save(); }
+// Saved never exceeds the target (the rule contributeToGoal enforces):
+// an over-large "already saved" figure is capped on the way in.
+export function addGoal(goal) { state.goals.push({ ...goal, saved: Math.min(goal.saved, goal.target) }); save(); }
 
 // Editing a goal changes its name, target, date or note only. The saved
-// figure is never patched here — it moves only through contributions,
-// which post real transfers to the ledger.
+// figure is never raised here — it moves only through contributions,
+// which post real transfers; a lowered target clamps it down.
 export function updateGoal(id, patch) {
   const g = state.goals.find((x) => x.id === id);
-  if (g) { Object.assign(g, patch); save(); }
+  if (g) { Object.assign(g, patch); g.saved = Math.min(g.saved, g.target); save(); }
 }
 
 // Deleting a goal removes the earmark only: the ledger and account

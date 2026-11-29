@@ -1,12 +1,8 @@
-// Derived figures shared across views: month totals, category spend,
-// recurring-payment detection, anomaly flags, bills and account
-// balances. Figures only one lazy view needs (Insights movers,
-// merchants and weekday pattern; the Accounts net-worth series; the
-// Budget per-category spend) live in that view, so the first load
-// carries only what the dashboard and the chrome use. All pure reads
-// over store.js state; nothing here mutates.
+// Derived figures shared across views. Figures only one lazy view
+// needs live in that view, so the first load carries only what the
+// dashboard and chrome use. Pure reads; nothing mutates.
 import { TODAY } from './seed.js';
-import { getState, isBillPaid } from './store.js';
+import { getState, isBillPaid, stateVersion } from './store.js';
 
 export function categoryOf(id) {
   return getState().categories.find((c) => c.id === id) || { id, label: id, color: '#999' };
@@ -45,8 +41,7 @@ export function monthTotals(month) {
     else if (t.category === 'savings') saved += -t.amount;
     else if (t.amount < 0 && t.category !== 'transfer') spent += -t.amount;
   }
-  // With no income the rate is undefined, not 0%: a month that spent
-  // $3,797 on $0 income did not break even, so callers show "—".
+  // With no income the rate is undefined, not 0% — callers show "—".
   return { income, spent, saved, net: income - spent - saved, savingsRate: income > 0 ? (income - spent) / income : null };
 }
 
@@ -71,11 +66,12 @@ export function cashFlowSeries() {
 }
 
 // ---------- recurring detection ----------
-// A merchant counts as recurring when the seed flags it, or when the
-// *same charge* (same description and same amount) repeats in at least
-// 3 different months. Same shop at varying amounts is just shopping —
-// grocery runs that happen to share a description are not a subscription.
+// Recurring = seed-flagged, or the *same charge* (same description
+// and amount) in at least 3 months; varying amounts are just shopping.
+// Cached per state version (rebuilding per row slowed "Show all").
+let recCache = null, recVersion = -1;
 export function recurringMerchants() {
+  if (recCache && recVersion === stateVersion()) return recCache;
   const byDesc = new Map();
   for (const t of getState().transactions) {
     if (t.amount >= 0 || t.category === 'transfer' || t.category === 'savings') continue;
@@ -90,7 +86,7 @@ export function recurringMerchants() {
     r.byAmount.get(amt).add(monthOf(t.date));
     if (t.recurring) r.flagged = true;
   }
-  return [...byDesc.values()]
+  recCache = [...byDesc.values()]
     .filter((r) => r.flagged || [...r.byAmount.values()].some((ms) => ms.size >= 3))
     .map((r) => {
       // One definition for both columns: the yearly cost is the typical
@@ -100,6 +96,8 @@ export function recurringMerchants() {
       return { desc: r.desc, category: r.category, months: r.months.size, typical, yearly: typical * 12 };
     })
     .sort((a, b) => b.yearly - a.yearly);
+  recVersion = stateVersion();
+  return recCache;
 }
 
 export function isRecurringTx(t) {
@@ -125,11 +123,9 @@ export function anomalies(month) {
 }
 
 // ---------- bills & accounts ----------
-// A bill's seed amount is the *typical* charge. When the ledger already
-// carries that month's actual charge (same due day, category and
-// account), the bill shows the actual amount so the Bills page totals
-// reconcile with Transactions to the cent; bills with no charge yet
-// (upcoming months) keep the typical amount and are flagged estimated.
+// A bill's seed amount is the *typical* charge. When the ledger
+// carries that month's actual charge, the bill shows it so totals
+// reconcile; bills with no charge yet keep the typical, flagged est.
 export function billsForMonth(month) {
   const [y, m] = month.split('-').map(Number);
   // A bill due on the 29th–31st falls on the month's last day in a
@@ -137,11 +133,8 @@ export function billsForMonth(month) {
   // the calendar groups by the effective day, not the nominal one.
   const dim = new Date(y, m, 0).getDate();
   const txs = monthTransactions(month);
-  // One ledger charge settles at most one bill: two definitions that
-  // share a due day, category and account (e.g. a second meter added
-  // by hand) must not both claim the same $94.13 charge and double
-  // the month's due total. The first definition in list order takes
-  // the actual; the next keeps its typical amount, flagged estimated.
+  // One charge settles at most one bill: first in list order takes
+  // the actual; the next keeps its typical, flagged estimated.
   const claimed = new Set();
   return getState().bills
     .filter((b) => !b.quarterly || [1, 4, 7, 10].includes(m))
@@ -150,8 +143,18 @@ export function billsForMonth(month) {
       const date = `${month}-${String(day).padStart(2, '0')}`;
       const paid = isBillPaid(b.id, month);
       const hits = txs.filter((t) => !claimed.has(t.id) && t.date === date && t.category === b.category && t.account === b.account && t.amount < 0);
-      const actual = hits.length === 1 ? -hits[0].amount : null;
-      if (actual !== null) claimed.add(hits[0].id);
+      let hit = hits.length === 1 ? hits[0] : null;
+      // A corrected due day, category or account breaks the exact
+      // match while the real charge sits in the same month under the
+      // bill's name: fall back to the one recurring charge that fits
+      // on name and on category or account.
+      if (!hit) {
+        const head = b.name.split(' ')[0].toLowerCase();
+        const near = txs.filter((t) => !claimed.has(t.id) && t.amount < 0 && (t.category === b.category || t.account === b.account) && isRecurringTx(t) && t.desc.toLowerCase().startsWith(head));
+        if (near.length === 1) hit = near[0];
+      }
+      const actual = hit ? -hit.amount : null;
+      if (hit) claimed.add(hit.id);
       // Overdue is simply unpaid and past its due date — including a
       // closed month's bill the user unmarks, not just this month's.
       return { ...b, dueDay: day, amount: actual ?? b.amount, estimated: actual === null, date, paid, overdue: !paid && date < TODAY };
@@ -159,19 +162,10 @@ export function billsForMonth(month) {
     .sort((a, b) => a.dueDay - b.dueDay);
 }
 
-// Unpaid bills that need attention now: anything already overdue in
-// the household's tracked history — not just this month or last (an
-// unmarked September bill is still owed in November, and the dashboard
-// must not say "all clear" next to it) — plus everything due through
-// the horizon, spanning the month boundary (late-November "due soon"
-// must see early-December bills). Sorted by due date, so overdue
-// bills come first. Tracked history is the unbroken run of months
-// ending now that carry ledger rows or bill marks: walking further
-// back across a silent gap would project today's bill definitions
-// onto years the household never tracked (one transaction dated 2015
-// invented 1,240 phantom overdue bills and buried December's real
-// ones), and a fixed month cap counted from that distant start would
-// drop the current month entirely.
+// Unpaid bills needing attention: overdue in tracked history plus
+// everything due through the horizon. Tracked history is the unbroken
+// run of months ending now — a silent gap would project bills onto
+// untracked years.
 export function upcomingBills(withinDays) {
   const horizon = new Date(`${TODAY}T12:00:00`);
   horizon.setDate(horizon.getDate() + withinDays);
